@@ -1,4 +1,3 @@
-//WordChainServer.java (끝말잇기 서버) - 수업 예제 JavaChatServer 구조 기반
 package server;
 
 import java.awt.EventQueue;
