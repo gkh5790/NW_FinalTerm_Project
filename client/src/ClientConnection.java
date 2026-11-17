@@ -18,6 +18,7 @@ public class ClientConnection {
             new InputStreamReader(
                 socket.getInputStream(), "UTF-8"
             )
+        );
 
         writer = new PrintWriter(
             new OutputStreamWriter(
