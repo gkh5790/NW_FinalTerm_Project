@@ -16,7 +16,7 @@ public final class Protocol {
 	public static final String JOIN_FAIL = "/JOIN_FAIL";
 	public static final String WORD_OK   = "/WORD_OK";
 	public static final String WORD_FAIL = "/WORD_FAIL";
-	public static final String TURN      = "/TURN"; // /TURN 닉네임 [시작글자...]
+	public static final String TURN      = "/TURN"; // /TURN 닉네임
 	public static final String GAME_OVER = "/GAME_OVER"; // /GAME_OVER 사유 닉네임
 
 	// GAME_OVER 사유
