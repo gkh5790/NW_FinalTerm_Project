@@ -34,15 +34,16 @@ public class WordChainServer extends JFrame {
 	private int nextPlayerId = 1; // 참가자에게 번호 부여
 	private WordDictionary dictionary = new WordDictionary(); // 단어 사전에 등록된 단어만 인정.
 
-	// ===== 끝말잇기 진행 상태 =====
-	// 아래 변수들은 여러 UserService 스레드가 함께 읽고 바꾸므로 반드시 synchronized (chainLock) 안에서만 사용한다.
+	// ===== 대기실 · 끝말잇기 진행 상태 =====
+	// 아래 변수들(그리고 UserService 의 ready)은 여러 UserService 스레드가 함께 읽고 바꾸므로 반드시 synchronized (chainLock) 안에서만 사용한다.
 	// 잠금 순서: chainLock → UserVec → WriteOne. (반대 순서로 잡으면 서로 기다리다 멈출 수 있음)
-	private final Object chainLock = new Object(); // 끝말잇기 상태 전용 열쇠
+	private final Object chainLock = new Object(); // 대기실 · 게임 상태 전용 열쇠
+	private final ArrayList<UserService> players = new ArrayList<>(); // 참가(/JOIN_OK)한 사람들, 참가한 순서
+	private boolean playing = false; // false = 대기실, true = 게임 중
 	private String lastWord = null; // 마지막으로 인정된 단어 (null = 아직 첫 단어 전)
 	private final HashSet<String> usedWords = new HashSet<>(); // 이미 나온 단어
-	private final ArrayList<UserService> turnOrder = new ArrayList<>(); // 차례 순서 (참가한 순서)
+	private final ArrayList<UserService> turnOrder = new ArrayList<>(); // 이번 게임의 차례 순서
 	private int turnIndex = 0; // turnOrder 에서 지금 차례인 사람의 위치
-	private String gameOverMessage = null; // 게임이 끝났으면 보낸 /GAME_OVER 메시지, 진행 중이면 null
 
 	public static void main(String[] args) {
 		EventQueue.invokeLater(new Runnable() {
@@ -147,6 +148,50 @@ public class WordChainServer extends JFrame {
 		AppendText("[방송] " + str);
 	}
 
+	// ===================== 대기실 (모두 chainLock 안에서 호출) =====================
+
+	// /PLAYER_LIST 닉네임:준비여부,...  예) "/PLAYER_LIST 호랑이:1,고양이:0"  (1 = 준비 완료)
+	private String playerListMessage() {
+		StringBuilder sb = new StringBuilder();
+		for (UserService p : players) {
+			if (sb.length() > 0) sb.append(',');
+			sb.append(p.UserName).append(':').append(p.ready ? 1 : 0);
+		}
+		return Protocol.PLAYER_LIST + " " + sb;
+	}
+
+	// 2명 이상이 모두 준비했으면 게임 시작
+	private void tryStartGame() {
+		if (playing || players.size() < Protocol.MIN_PLAYERS) return;
+		for (UserService p : players) if (!p.ready) return;
+
+		playing = true;
+		turnOrder.clear();
+		turnOrder.addAll(players); // 참가한 순서 = 차례 순서
+		turnIndex = 0;
+		lastWord = null;
+		usedWords.clear();
+
+		StringBuilder order = new StringBuilder();
+		for (UserService p : turnOrder) {
+			if (order.length() > 0) order.append(',');
+			order.append(p.UserName);
+		}
+		WriteAll(Protocol.GAME_START + " " + order); // /GAME_START 호랑이,고양이
+		WriteAll(turnMessage()); // 첫 번째 사람 차례 (첫 단어는 아무 단어나)
+		AppendText("게임 시작 (" + turnOrder.size() + "명)");
+	}
+
+	// 게임을 끝내고 대기실로 돌아간다. 모두 '준비 안 됨'으로 바뀌므로 새 게임은 다시 /READY 해야 시작
+	private void endGame(String gameOverMessage) {
+		WriteAll(gameOverMessage);
+		playing = false;
+		turnOrder.clear();
+		for (UserService p : players) p.ready = false;
+		WriteAll(playerListMessage());
+		AppendText("게임 종료 → 대기실로 복귀");
+	}
+
 	// ===================== 차례 관리 (모두 chainLock 안에서 호출) =====================
 
 	// /TURN 닉네임 [시작글자...]  예) "/TURN 호랑이" (첫 단어), "/TURN 고양이 력 역"
@@ -156,48 +201,31 @@ public class WordChainServer extends JFrame {
 		return msg;
 	}
 
-	// 참가 완료된 사람을 차례 맨 뒤에 넣고, 지금 누구 차례인지 전원에게 알린다
-	void addToTurnOrder(UserService user) {
+	// 나간 사람을 대기실과 차례에서 뺀다.
+	//  - 대기실에서 나감 → 목록 갱신. 남은 사람이 모두 준비 상태면 게임 시작
+	//  - 게임 중, 차례인 사람이 나감 → 게임 종료(/GAME_OVER LEFT 닉네임) 후 대기실로
+	//  - 게임 중, 차례가 아닌 사람이 나감 → 게임 계속. 단, 남은 사람이 2명 미만이면 종료
+	void removePlayer(UserService user) {
 		synchronized (chainLock) {
-			turnOrder.add(user);
-			if (gameOverMessage != null) user.WriteOne(gameOverMessage); // 이미 끝난 게임이면 종료 사실만 알려줌
-			else WriteAll(turnMessage());
-		}
-	}
+			if (!players.remove(user)) return; // 참가 전에 나간 사람
 
-	// 나간 사람을 차례에서 뺀다.
-	//  - 차례가 아닌 사람이 나감 → 목록에서만 빼고 게임은 계속
-	//  - 지금 차례인 사람이 나감 → 게임 종료(/GAME_OVER LEFT 닉네임). 이후 /WORD 는 GAME_ENDED 로 거절
-	//  - 모두 나감 → 다음 사람들이 새로 할 수 있도록 상태 초기화
-	void removeFromTurnOrder(UserService user) {
-		synchronized (chainLock) {
+			if (!playing) {
+				WriteAll(playerListMessage());
+				tryStartGame();
+				return;
+			}
 			int idx = turnOrder.indexOf(user);
-			if (idx < 0) return; // 참가 전에 나간 사람
+			if (idx < 0) return; // (게임 중에는 새로 참가할 수 없으므로 실제로는 생기지 않음)
 			boolean wasHisTurn = (idx == turnIndex);
 			turnOrder.remove(idx);
 
-			if (turnOrder.isEmpty()) {
-				resetGame();
-				return;
-			}
-			if (wasHisTurn && gameOverMessage == null) {
-				gameOverMessage = Protocol.GAME_OVER + " " + Protocol.LEFT + " " + user.UserName;
-				WriteAll(gameOverMessage);
-				AppendText("게임 종료: " + user.UserName + " 님이 자기 차례에 나갔습니다.");
+			if (wasHisTurn || turnOrder.size() < Protocol.MIN_PLAYERS) {
+				AppendText("게임 종료: " + user.UserName + " 님이 나갔습니다.");
+				endGame(Protocol.GAME_OVER + " " + Protocol.LEFT + " " + user.UserName);
 				return;
 			}
 			if (idx < turnIndex) turnIndex--; // 앞사람이 빠지면 번호가 하나씩 당겨져야 같은 사람을 가리킴
-			if (turnIndex >= turnOrder.size()) turnIndex = 0;
 		}
-	}
-
-	// 게임 상태 초기화 (chainLock 안에서 호출). 참가자가 모두 나갔을 때만 사용
-	private void resetGame() {
-		turnIndex = 0;
-		lastWord = null;
-		usedWords.clear();
-		gameOverMessage = null;
-		AppendText("참가자가 모두 나가서 게임 상태를 초기화했습니다.");
 	}
 
 	// 닉네임: 2~10자, 공백 없음
@@ -222,6 +250,7 @@ public class WordChainServer extends JFrame {
 		// /JOIN_OK 후에 채워짐. 다른 유저의 스레드(WriteAll 등)도 읽으므로 volatile
 		volatile int PlayerId = 0; // 0 = 아직 참가 전
 		volatile String UserName = "";
+		boolean ready = false; // 대기실 준비 상태 (chainLock 안에서만 읽고 씀)
 
 		public UserService(Socket client_socket) throws IOException {
 
@@ -268,6 +297,10 @@ public class WordChainServer extends JFrame {
 				if (!isJoined())
 					Join(arg); // 이미 참가했으면 무시
 				break;
+			case Protocol.READY:
+				if (isJoined())
+					Ready();
+				break;
 			case Protocol.CHAT:
 				if (isJoined() && !arg.isEmpty())
 					WriteAll(Protocol.CHAT + " " + UserName + " " + arg);
@@ -283,25 +316,37 @@ public class WordChainServer extends JFrame {
 			return true;
 		}
 
-		// /JOIN 닉네임
+		// /JOIN 닉네임 : 검사를 통과하면 대기실에 들어가고, 전원에게 /PLAYER_LIST 를 보낸다
 		private void Join(String name) {
 			String reason = null;
-			// 같은 이름 두 명이 동시에 들어오는 걸 막기 위한 방법.
-			synchronized (UserVec) {
-				if (!isValidName(name)) {
-					reason = Protocol.INVALID_NAME;
+			// 잠금 순서 chainLock → UserVec 를 지킨다.
+			// chainLock: 게임 중인지 확인 / UserVec: 같은 이름 두 명이 동시에 들어오는 걸 막음
+			synchronized (chainLock) {
+				if (playing) {
+					reason = Protocol.GAME_IN_PROGRESS; // 게임 중에는 참가 불가
 				} else {
-					for (int i = 0; i < UserVec.size(); i++) {
-						UserService user = UserVec.get(i);
-						if (user.isJoined() && user.UserName.equals(name)) {
-							reason = Protocol.DUPLICATE_NAME;
-							break;
+					synchronized (UserVec) {
+						if (!isValidName(name)) {
+							reason = Protocol.INVALID_NAME;
+						} else {
+							for (int i = 0; i < UserVec.size(); i++) {
+								UserService user = UserVec.get(i);
+								if (user.isJoined() && user.UserName.equals(name)) {
+									reason = Protocol.DUPLICATE_NAME;
+									break;
+								}
+							}
+						}
+						if (reason == null) {
+							UserName = name;
+							PlayerId = nextPlayerId++;
 						}
 					}
 				}
 				if (reason == null) {
-					UserName = name;
-					PlayerId = nextPlayerId++;
+					players.add(this);
+					WriteOne(Protocol.JOIN_OK + " " + PlayerId);
+					WriteAll(playerListMessage()); // 대기실 목록 갱신
 				}
 			}
 			if (reason != null) {
@@ -309,9 +354,17 @@ public class WordChainServer extends JFrame {
 				AppendText("[거절] 참가 " + name + " → " + reason);
 				return;
 			}
-			WriteOne(Protocol.JOIN_OK + " " + PlayerId);
 			AppendText(UserName + " 참가 (ID " + PlayerId + ")");
-			addToTurnOrder(this); // UserVec 잠금을 푼 뒤에 호출 (잠금 순서 chainLock → UserVec 를 지키기 위해)
+		}
+
+		// /READY : 대기실에서 준비 / 준비 취소. 2명 이상 모두 준비되면 게임 시작
+		private void Ready() {
+			synchronized (chainLock) {
+				if (playing) return; // 게임 중에는 무시
+				ready = !ready;
+				WriteAll(playerListMessage());
+				tryStartGame();
+			}
 		}
 
 		// 끝말잇기 규칙 검사, 통과하면 전원에게 /WORD_OK + 다음 /TURN, 실패하면 보낸 사람에게만 /WORD_FAIL
@@ -320,9 +373,9 @@ public class WordChainServer extends JFrame {
 			// 차례 확인 · 규칙 검사 · 상태 갱신 · 차례 넘기기를 한 번에 처리한다.
 			// 두 사람이 동시에 보내도 한 명씩 차례대로 처리되므로, 차례가 꼬이거나 단어가 두 갈래로 갈라지지 않는다.
 			synchronized (chainLock) {
-				if (gameOverMessage != null) {
-					reason = Protocol.GAME_ENDED; // 게임이 이미 끝남
-				} else if (turnOrder.isEmpty() || turnOrder.get(turnIndex) != this) {
+				if (!playing) {
+					reason = Protocol.NOT_PLAYING; // 대기실 상태 (게임 시작 전이거나 이미 끝남)
+				} else if (turnOrder.get(turnIndex) != this) {
 					reason = Protocol.NOT_YOUR_TURN;
 				} else if (word.length() < 2) {
 					reason = Protocol.TOO_SHORT;
@@ -355,7 +408,7 @@ public class WordChainServer extends JFrame {
 			} catch (IOException e) {
 			}
 			AppendText("사용자 퇴장: " + who() + ". 현재 연결 수 " + UserVec.size());
-			removeFromTurnOrder(this); // 차례에서 빼고, 필요하면 다음 사람에게 넘김
+			removePlayer(this); // 대기실 · 차례에서 빼고, 필요하면 게임 종료
 		}
 
 		// 이 클라이언트에게 메시지 전송. 자기 스레드와 다른 유저의 WriteAll 이 동시에 부를 수 있으므로 synchronized
