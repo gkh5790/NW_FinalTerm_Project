@@ -101,13 +101,13 @@ public class WordChainServer extends JFrame {
 		accept_server.start();
 	}
 
+	// 우리말샘 Open API 인증키 읽기 (프로젝트 폴더의 apikey.txt, GitHub 에는 올리지 않음)
 	private void loadDictionary() {
-		try {
-			int count = dictionary.load("words.txt");
-			AppendText("단어 사전 로드 완료: " + count + "개");
-		} catch (IOException e) {
-			AppendText("단어 사전 로드 실패: " + e.getMessage() + " (프로젝트 폴더에 words.txt가 있는지 확인)");
-		}
+		dictionary.setLogger(this::AppendText); // 사전 API 결과를 서버 로그 창에 표시
+		if (dictionary.loadApiKey("apikey.txt"))
+			AppendText("우리말샘 사전 API 사용 준비 완료");
+		else
+			AppendText("!! apikey.txt 가 없습니다. 단어를 확인할 수 없어 모든 /WORD 가 DICT_ERROR 로 거절됩니다.");
 	}
 
 	// 새로운 참가자 accept() 하고 유저 스레드를 새로 생성.
@@ -381,11 +381,18 @@ public class WordChainServer extends JFrame {
 					reason = Protocol.TOO_SHORT;
 				} else if (lastWord != null && !WordRule.canFollow(lastWord, word)) { // 두음법칙 포함
 					reason = Protocol.WRONG_START;
-				} else if (!dictionary.contains(word)) {
-					reason = Protocol.NOT_IN_DICT;
-				} else if (usedWords.contains(word)) {
+				} else if (usedWords.contains(word)) { // 이미 나온 단어는 우리말샘에 물어볼 필요 없이 먼저 거절
 					reason = Protocol.ALREADY_USED;
 				} else {
+					// 마지막으로 우리말샘 API 확인 (네트워크를 쓰므로 다른 검사를 모두 통과한 단어만 물어본다)
+					WordDictionary.Result result = dictionary.check(word);
+					if (result == WordDictionary.Result.ERROR)
+						reason = Protocol.DICT_ERROR; // API 에 연결할 수 없음 (차례는 그대로)
+					else if (result == WordDictionary.Result.NOT_FOUND)
+						reason = Protocol.NOT_IN_DICT;
+				}
+
+				if (reason == null) { // 모든 검사 통과
 					lastWord = word;
 					usedWords.add(word);
 					WriteAll(Protocol.WORD_OK + " " + UserName + " " + word);

@@ -36,6 +36,7 @@ public final class Protocol {
 	public static final String NOT_YOUR_TURN = "NOT_YOUR_TURN"; // 내 차례가 아님
 	public static final String TOO_SHORT    = "TOO_SHORT";    // 2글자 미만
 	public static final String WRONG_START  = "WRONG_START";  // 앞 단어의 끝 글자(두음법칙 포함)로 시작하지 않음
-	public static final String NOT_IN_DICT  = "NOT_IN_DICT";  // 사전에 없는 단어
 	public static final String ALREADY_USED = "ALREADY_USED"; // 이미 나온 단어
+	public static final String DICT_ERROR   = "DICT_ERROR";   // 우리말샘 사전 API 에 연결할 수 없음
+	public static final String NOT_IN_DICT  = "NOT_IN_DICT";  // 우리말샘 사전에 없는 단어
 }
