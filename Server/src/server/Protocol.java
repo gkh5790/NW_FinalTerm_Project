@@ -5,6 +5,7 @@ public final class Protocol {
 
 	public static final int PORT = 30000; //
 	public static final int MIN_PLAYERS = 2; // 게임 시작에 필요한 최소 인원
+	public static final int TURN_SECONDS = 30; // 한 차례 제한 시간(초). /TURN 을 받은 순간부터 잼
 
 	// 클라이언트 - 서버
 	public static final String JOIN  = "/JOIN";
@@ -21,16 +22,16 @@ public final class Protocol {
 	public static final String WORD_OK     = "/WORD_OK";
 	public static final String WORD_FAIL   = "/WORD_FAIL";
 	public static final String TURN        = "/TURN"; // /TURN 닉네임
-	public static final String GAME_OVER   = "/GAME_OVER"; // /GAME_OVER 사유 닉네임
+	public static final String GAME_OVER   = "/GAME_OVER"; // /GAME_OVER 사유 패자 승자,승자,... (패자를 뺀 나머지 전원이 승자)
 
 	// GAME_OVER 사유
-	public static final String LEFT = "LEFT"; // 그 사람이 나가서 게임 종료
+	public static final String LEFT    = "LEFT";    // 패자가 게임 중에 나감
+	public static final String TIMEOUT = "TIMEOUT"; // 패자가 제한 시간 안에 단어를 내지 못함
 
 	// JOIN_FAIL
 	public static final String INVALID_NAME     = "INVALID_NAME";
 	public static final String DUPLICATE_NAME   = "DUPLICATE_NAME";
 	public static final String GAME_IN_PROGRESS = "GAME_IN_PROGRESS"; // 게임 중이라 참가 불가
-
 	// WORD_FAIL 순서대로 검사
 	public static final String NOT_PLAYING   = "NOT_PLAYING";   // 게임 중이 아님 (대기실)
 	public static final String NOT_YOUR_TURN = "NOT_YOUR_TURN"; // 내 차례가 아님
