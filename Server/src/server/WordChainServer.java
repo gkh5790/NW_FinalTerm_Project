@@ -179,6 +179,7 @@ public class WordChainServer extends JFrame {
 		turnIndex = 0;
 		lastWord = null;
 		usedWords.clear();
+		for (UserService p : turnOrder) p.wordCount = 0; // 단어 수는 게임마다 새로 셈
 
 		StringBuilder order = new StringBuilder();
 		for (UserService p : turnOrder) {
@@ -200,8 +201,14 @@ public class WordChainServer extends JFrame {
 			if (winners.length() > 0) winners.append(',');
 			winners.append(p.UserName);
 		}
-		WriteAll(Protocol.GAME_OVER + " " + reason + " " + loser.UserName + " " + winners);
-		AppendText("게임 종료: " + reason + " / 패자 " + loser.UserName + ", 승자 " + winners);
+		// 이번 게임에 참여한 사람들의 단어 수  예) "호랑이:3,고양이:2,토끼:2" (/PLAYER_LIST 와 같은 닉네임:값 형식)
+		StringBuilder counts = new StringBuilder();
+		for (UserService p : turnOrder) {
+			if (counts.length() > 0) counts.append(',');
+			counts.append(p.UserName).append(':').append(p.wordCount);
+		}
+		WriteAll(Protocol.GAME_OVER + " " + reason + " " + loser.UserName + " " + winners + " " + counts);
+		AppendText("게임 종료: " + reason + " / 패자 " + loser.UserName + ", 승자 " + winners + ", 단어 수 " + counts);
 		playing = false;
 		turnOrder.clear();
 		for (UserService p : players) p.ready = false;
@@ -295,6 +302,7 @@ public class WordChainServer extends JFrame {
 		volatile int PlayerId = 0; // 0 = 아직 참가 전
 		volatile String UserName = "";
 		boolean ready = false; // 대기실 준비 상태 (chainLock 안에서만 읽고 씀)
+		int wordCount = 0; // 이번 게임에서 인정받은 단어 수 (chainLock 안에서만 읽고 씀)
 
 		public UserService(Socket client_socket) throws IOException {
 
@@ -439,7 +447,8 @@ public class WordChainServer extends JFrame {
 				if (reason == null) { // 모든 검사 통과
 					lastWord = word;
 					usedWords.add(word);
-					WriteAll(Protocol.WORD_OK + " " + UserName + " " + word);
+					wordCount++; // 이 사람이 인정받은 단어 수
+					WriteAll(Protocol.WORD_OK + " " + UserName + " " + word + " " + wordCount); // /WORD_OK 호랑이 노력 1
 					turnIndex = (turnIndex + 1) % turnOrder.size(); // 다음 사람에게 차례 넘김 (마지막 다음은 처음)
 					sendTurn(); // 다음 사람의 제한 시간을 새로 잼 (거절되면 시간은 그대로 계속 흐름)
 				}

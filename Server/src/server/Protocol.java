@@ -5,7 +5,7 @@ public final class Protocol {
 
 	public static final int PORT = 30000; //
 	public static final int MIN_PLAYERS = 2; // 게임 시작에 필요한 최소 인원
-	public static final int TURN_SECONDS = 30; // 한 차례 제한 시간(초). /TURN 을 받은 순간부터 잼
+	public static final int TURN_SECONDS = 15; // 한 차례 제한 시간(초). /TURN 을 받은 순간부터 잼
 
 	// 클라이언트 - 서버
 	public static final String JOIN  = "/JOIN";
@@ -19,10 +19,10 @@ public final class Protocol {
 	public static final String JOIN_FAIL   = "/JOIN_FAIL";
 	public static final String PLAYER_LIST = "/PLAYER_LIST"; // /PLAYER_LIST 닉네임:준비여부,...
 	public static final String GAME_START  = "/GAME_START";  // /GAME_START 닉네임,닉네임,... (차례 순서)
-	public static final String WORD_OK     = "/WORD_OK";
+	public static final String WORD_OK     = "/WORD_OK"; // /WORD_OK 닉네임 단어 그사람의단어수
 	public static final String WORD_FAIL   = "/WORD_FAIL";
 	public static final String TURN        = "/TURN"; // /TURN 닉네임
-	public static final String GAME_OVER   = "/GAME_OVER"; // /GAME_OVER 사유 패자 승자,승자,... (패자를 뺀 나머지 전원이 승자)
+	public static final String GAME_OVER   = "/GAME_OVER"; // /GAME_OVER 사유 패자 승자,... 닉네임:단어수,... (패자를 뺀 나머지 전원이 승자)
 
 	// GAME_OVER 사유
 	public static final String LEFT    = "LEFT";    // 패자가 게임 중에 나감
