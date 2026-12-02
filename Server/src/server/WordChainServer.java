@@ -12,6 +12,8 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.Timer;
+import java.util.TimerTask;
 import java.util.Vector;
 
 import javax.swing.JButton;
@@ -44,6 +46,12 @@ public class WordChainServer extends JFrame {
 	private final HashSet<String> usedWords = new HashSet<>(); // 이미 나온 단어
 	private final ArrayList<UserService> turnOrder = new ArrayList<>(); // 이번 게임의 차례 순서
 	private int turnIndex = 0; // turnOrder 에서 지금 차례인 사람의 위치
+
+	// ===== 제한 시간 =====
+	static int turnSeconds = Protocol.TURN_SECONDS; // 한 차례 제한 시간(초). 테스트에서 줄일 수 있게 static 변수로 둠
+	private final Timer turnTimer = new Timer(true); // 제한 시간을 재는 스레드 (데몬: 서버 창을 닫으면 같이 끝남)
+	private TimerTask turnTask = null; // 지금 재고 있는 차례의 시간 초과 작업
+	private int turnSeq = 0; // 차례가 바뀔 때마다 1 증가. 지난 차례의 타이머가 늦게 실행돼도 무시하기 위함
 
 	public static void main(String[] args) {
 		EventQueue.invokeLater(new Runnable() {
@@ -101,13 +109,13 @@ public class WordChainServer extends JFrame {
 		accept_server.start();
 	}
 
+	// 우리말샘 Open API 인증키 읽기 (프로젝트 폴더의 apikey.txt, GitHub 에는 올리지 않음)
 	private void loadDictionary() {
-		try {
-			int count = dictionary.load("words.txt");
-			AppendText("단어 사전 로드 완료: " + count + "개");
-		} catch (IOException e) {
-			AppendText("단어 사전 로드 실패: " + e.getMessage() + " (프로젝트 폴더에 words.txt가 있는지 확인)");
-		}
+		dictionary.setLogger(this::AppendText); // 사전 API 결과를 서버 로그 창에 표시
+		if (dictionary.loadApiKey("apikey.txt"))
+			AppendText("우리말샘 사전 API 사용 준비 완료");
+		else
+			AppendText("!! apikey.txt 가 없습니다. 단어를 확인할 수 없어 모든 /WORD 가 DICT_ERROR 로 거절됩니다.");
 	}
 
 	// 새로운 참가자 accept() 하고 유저 스레드를 새로 생성.
@@ -171,6 +179,7 @@ public class WordChainServer extends JFrame {
 		turnIndex = 0;
 		lastWord = null;
 		usedWords.clear();
+		for (UserService p : turnOrder) p.wordCount = 0; // 단어 수는 게임마다 새로 셈
 
 		StringBuilder order = new StringBuilder();
 		for (UserService p : turnOrder) {
@@ -178,13 +187,28 @@ public class WordChainServer extends JFrame {
 			order.append(p.UserName);
 		}
 		WriteAll(Protocol.GAME_START + " " + order); // /GAME_START 호랑이,고양이
-		WriteAll(turnMessage()); // 첫 번째 사람 차례 (첫 단어는 아무 단어나)
 		AppendText("게임 시작 (" + turnOrder.size() + "명)");
+		sendTurn(); // 첫 번째 사람 차례 (첫 단어는 아무 단어나)
 	}
 
 	// 게임을 끝내고 대기실로 돌아간다. 모두 '준비 안 됨'으로 바뀌므로 새 게임은 다시 /READY 해야 시작
-	private void endGame(String gameOverMessage) {
-		WriteAll(gameOverMessage);
+	//  /GAME_OVER 사유 패자 승자,승자,...  예) "/GAME_OVER TIMEOUT 고양이 호랑이,토끼"
+	private void endGame(String reason, UserService loser) {
+		stopTurnTimer();
+		StringBuilder winners = new StringBuilder();
+		for (UserService p : turnOrder) {
+			if (p == loser) continue; // 패자를 뺀 나머지 전원이 승자
+			if (winners.length() > 0) winners.append(',');
+			winners.append(p.UserName);
+		}
+		// 이번 게임에 참여한 사람들의 단어 수  예) "호랑이:3,고양이:2,토끼:2" (/PLAYER_LIST 와 같은 닉네임:값 형식)
+		StringBuilder counts = new StringBuilder();
+		for (UserService p : turnOrder) {
+			if (counts.length() > 0) counts.append(',');
+			counts.append(p.UserName).append(':').append(p.wordCount);
+		}
+		WriteAll(Protocol.GAME_OVER + " " + reason + " " + loser.UserName + " " + winners + " " + counts);
+		AppendText("게임 종료: " + reason + " / 패자 " + loser.UserName + ", 승자 " + winners + ", 단어 수 " + counts);
 		playing = false;
 		turnOrder.clear();
 		for (UserService p : players) p.ready = false;
@@ -201,9 +225,35 @@ public class WordChainServer extends JFrame {
 		return msg;
 	}
 
+	// 차례를 알리고 그 사람의 제한 시간을 새로 잰다
+	private void sendTurn() {
+		WriteAll(turnMessage());
+		stopTurnTimer();
+		final int seq = turnSeq;
+		turnTask = new TimerTask() {
+			public void run() {
+				synchronized (chainLock) {
+					// 그사이 단어가 인정돼 차례가 바뀌었거나 게임이 끝났으면 이 타이머는 무시
+					if (!playing || seq != turnSeq) return;
+					UserService loser = turnOrder.get(turnIndex);
+					AppendText("시간 초과: " + loser.UserName + " (" + turnSeconds + "초)");
+					endGame(Protocol.TIMEOUT, loser);
+				}
+			}
+		};
+		turnTimer.schedule(turnTask, turnSeconds * 1000L);
+	}
+
+	// 지금 재고 있는 제한 시간을 멈춘다 (차례가 바뀌거나 게임이 끝날 때)
+	private void stopTurnTimer() {
+		turnSeq++;
+		if (turnTask != null) turnTask.cancel();
+		turnTask = null;
+	}
+
 	// 나간 사람을 대기실과 차례에서 뺀다.
 	//  - 대기실에서 나감 → 목록 갱신. 남은 사람이 모두 준비 상태면 게임 시작
-	//  - 게임 중, 차례인 사람이 나감 → 게임 종료(/GAME_OVER LEFT 닉네임) 후 대기실로
+	//  - 게임 중, 차례인 사람이 나감 → 게임 종료(/GAME_OVER LEFT 나간사람 승자) 후 대기실로
 	//  - 게임 중, 차례가 아닌 사람이 나감 → 게임 계속. 단, 남은 사람이 2명 미만이면 종료
 	void removePlayer(UserService user) {
 		synchronized (chainLock) {
@@ -217,13 +267,14 @@ public class WordChainServer extends JFrame {
 			int idx = turnOrder.indexOf(user);
 			if (idx < 0) return; // (게임 중에는 새로 참가할 수 없으므로 실제로는 생기지 않음)
 			boolean wasHisTurn = (idx == turnIndex);
-			turnOrder.remove(idx);
 
-			if (wasHisTurn || turnOrder.size() < Protocol.MIN_PLAYERS) {
-				AppendText("게임 종료: " + user.UserName + " 님이 나갔습니다.");
-				endGame(Protocol.GAME_OVER + " " + Protocol.LEFT + " " + user.UserName);
+			// 차례인 사람이 나갔거나, 나간 뒤 남는 사람이 2명 미만이면 게임 종료 (나간 사람이 패자)
+			if (wasHisTurn || turnOrder.size() - 1 < Protocol.MIN_PLAYERS) {
+				AppendText(user.UserName + " 님이 게임 중에 나갔습니다.");
+				endGame(Protocol.LEFT, user); // turnOrder 에서 빼기 전에 불러야 승자를 찾을 수 있음
 				return;
 			}
+			turnOrder.remove(idx);
 			if (idx < turnIndex) turnIndex--; // 앞사람이 빠지면 번호가 하나씩 당겨져야 같은 사람을 가리킴
 		}
 	}
@@ -251,6 +302,7 @@ public class WordChainServer extends JFrame {
 		volatile int PlayerId = 0; // 0 = 아직 참가 전
 		volatile String UserName = "";
 		boolean ready = false; // 대기실 준비 상태 (chainLock 안에서만 읽고 씀)
+		int wordCount = 0; // 이번 게임에서 인정받은 단어 수 (chainLock 안에서만 읽고 씀)
 
 		public UserService(Socket client_socket) throws IOException {
 
@@ -381,16 +433,24 @@ public class WordChainServer extends JFrame {
 					reason = Protocol.TOO_SHORT;
 				} else if (lastWord != null && !WordRule.canFollow(lastWord, word)) { // 두음법칙 포함
 					reason = Protocol.WRONG_START;
-				} else if (!dictionary.contains(word)) {
-					reason = Protocol.NOT_IN_DICT;
-				} else if (usedWords.contains(word)) {
+				} else if (usedWords.contains(word)) { // 이미 나온 단어는 우리말샘에 물어볼 필요 없이 먼저 거절
 					reason = Protocol.ALREADY_USED;
 				} else {
+					// 마지막으로 우리말샘 API 확인 (네트워크를 쓰므로 다른 검사를 모두 통과한 단어만 물어본다)
+					WordDictionary.Result result = dictionary.check(word);
+					if (result == WordDictionary.Result.ERROR)
+						reason = Protocol.DICT_ERROR; // API 에 연결할 수 없음 (차례는 그대로)
+					else if (result == WordDictionary.Result.NOT_FOUND)
+						reason = Protocol.NOT_IN_DICT;
+				}
+
+				if (reason == null) { // 모든 검사 통과
 					lastWord = word;
 					usedWords.add(word);
-					WriteAll(Protocol.WORD_OK + " " + UserName + " " + word);
+					wordCount++; // 이 사람이 인정받은 단어 수
+					WriteAll(Protocol.WORD_OK + " " + UserName + " " + word + " " + wordCount); // /WORD_OK 호랑이 노력 1
 					turnIndex = (turnIndex + 1) % turnOrder.size(); // 다음 사람에게 차례 넘김 (마지막 다음은 처음)
-					WriteAll(turnMessage());
+					sendTurn(); // 다음 사람의 제한 시간을 새로 잼 (거절되면 시간은 그대로 계속 흐름)
 				}
 			}
 
