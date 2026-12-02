@@ -112,7 +112,7 @@ public class WordChainServer extends JFrame {
 	// 우리말샘 Open API 인증키 읽기 (프로젝트 폴더의 apikey.txt, GitHub 에는 올리지 않음)
 	private void loadDictionary() {
 		dictionary.setLogger(this::AppendText); // 사전 API 결과를 서버 로그 창에 표시
-		if (dictionary.loadApiKey("apikey.txt"))
+		if (dictionary.loadApiKey("apikey.txt") || dictionary.loadApiKey("../apikey.txt")) // 저장소 최상위 폴더
 			AppendText("우리말샘 사전 API 사용 준비 완료");
 		else
 			AppendText("!! apikey.txt 가 없습니다. 단어를 확인할 수 없어 모든 /WORD 가 DICT_ERROR 로 거절됩니다.");

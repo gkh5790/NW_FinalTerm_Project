@@ -4,8 +4,10 @@ import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /** WordLink 클라이언트: 화면 구성과 서버 메시지 처리. */
@@ -14,6 +16,8 @@ public class WordLinkClient {
     // 팀원 서버와 동일하게 30000 포트를 쓴다. 다른 컴퓨터로 접속 시 IP만 수정.
     private static final String HOST = "127.0.0.1";
     private static final int PORT = 30000;
+    // 서버의 한 차례 제한 시간(Protocol.TURN_SECONDS)과 같게 맞춘다. 판정은 서버가 한다.
+    private static final int TURN_SECONDS = 15;
 
     private JFrame frame;
     private volatile ClientConnection connection;
@@ -29,12 +33,15 @@ public class WordLinkClient {
     private String currentWord = "";
     private String gameOverMessage;
 
-    // 서버가 승인한 첫 단어는 '0회', 그 다음부터 1회씩 이어진 것으로 계산.
+    // 이번 게임에서 서버가 승인(/WORD_OK)한 단어 기록. /GAME_START 를 받으면 비운다.
     private final List<String> wordHistory = new ArrayList<>();
 
-    // /PLAYERS를 받은 경우 전체 명단을 사용한다. 미지원 서버에서는 확인된 이름만 표시.
+    // 서버의 /PLAYER_LIST 닉네임:준비여부,... 로 받은 전체 명단 (참가한 순서)
     private final Set<String> observedNames = new LinkedHashSet<>();
     private boolean hasFullRoster = false;
+    private final Map<String, Boolean> readyMap = new HashMap<>();   // 대기실 준비 상태
+    private final Map<String, Integer> wordCounts = new HashMap<>(); // 서버가 보내 준 플레이어별 단어 수
+    private JButton readyButton;
     private JLabel rosterTitle;
     private JPanel playerStrip;
     private JProgressBar timeBar;
@@ -56,7 +63,7 @@ public class WordLinkClient {
 
     // javax.swing.Timer는 EDT에서 1초마다 동작한다. 서버 시계가 아니므로 참고용.
     private final Timer displayTimer = new Timer(1000, e -> tickTimer());
-    private int displaySeconds = 30;
+    private int displaySeconds = TURN_SECONDS;
 
     public static void main(String[] args) {
         SwingUtilities.invokeLater(() -> new WordLinkClient().showLogin());
@@ -162,7 +169,7 @@ public class WordLinkClient {
         reader.start();
     }
 
-    // 기존 서버는 접속 직후 턴을 보낸다. 연습 모드에서는 시작 버튼을 누를 때 화면과 타이머를 시작한다.
+    // 대기실: 참가 직후, 그리고 게임이 끝나(/GAME_OVER) 돌아올 때 보여 준다. 게임 화면은 /GAME_START 를 받으면 연다.
     private void showLobby() {
         JPanel root = WordLinkUI.page(new BorderLayout(0, 16));
         root.add(WordLinkUI.header("대기실", nickname + " 님"), BorderLayout.NORTH);
@@ -180,8 +187,9 @@ public class WordLinkClient {
                 BorderFactory.createMatteBorder(0, 0, 1, 0, WordLinkUI.LINE),
                 BorderFactory.createEmptyBorder(0, 5, 0, 5)));
             row.add(new WordLinkUI.Avatar(index), BorderLayout.WEST);
-            row.add(WordLinkUI.label(value, 15, Font.BOLD, WordLinkUI.INK), BorderLayout.CENTER);
-            row.add(WordLinkUI.label(value.equals(nickname) ? "나" : "접속", 12, Font.PLAIN, WordLinkUI.ACCENT), BorderLayout.EAST);
+            row.add(WordLinkUI.label(value + (value.equals(nickname) ? " (나)" : ""), 15, Font.BOLD, WordLinkUI.INK), BorderLayout.CENTER);
+            boolean ready = readyMap.getOrDefault(value, false);
+            row.add(WordLinkUI.label(ready ? "준비 완료" : "대기 중", 12, Font.PLAIN, ready ? WordLinkUI.ACCENT : WordLinkUI.MUTED), BorderLayout.EAST);
             return row;
         });
         JScrollPane namesPane = new JScrollPane(playerList);
@@ -205,8 +213,10 @@ public class WordLinkClient {
             combo.setBackground(WordLinkUI.PALE);
             combo.setForeground(WordLinkUI.INK);
         }
-        JButton openGameButton = WordLinkUI.button("게임 시작하기", true);
-        openGameButton.addActionListener(e -> showGame());
+        // 준비 버튼: 누를 때마다 /READY 를 보내 준비 / 준비 취소. 2명 이상 모두 준비하면 서버가 /GAME_START 를 보낸다.
+        readyButton = WordLinkUI.button("준비", true);
+        readyButton.addActionListener(e -> sendAsync("/READY"));
+        JButton openGameButton = readyButton;
         WordLinkUI.addGridRow(settings, g, 0, WordLinkUI.label("게임 설정", 17, Font.BOLD, WordLinkUI.INK));
         WordLinkUI.addGridRow(settings, g, 1, Box.createVerticalStrut(4));
         WordLinkUI.addGridRow(settings, g, 2, WordLinkUI.label("글자 수 규칙", 12, Font.BOLD, WordLinkUI.INK));
@@ -218,10 +228,10 @@ public class WordLinkClient {
         body.add(roster);
         body.add(settings);
         root.add(body, BorderLayout.CENTER);
-        lobbyStatusLabel = WordLinkUI.label("입장 완료", 12, Font.PLAIN, WordLinkUI.ACCENT);
+        lobbyStatusLabel = WordLinkUI.label("2명 이상 모두 준비하면 시작합니다.", 12, Font.PLAIN, WordLinkUI.ACCENT);
         JPanel footer = WordLinkUI.transparent(new BorderLayout(8, 0));
         footer.add(lobbyStatusLabel, BorderLayout.WEST);
-        footer.add(WordLinkUI.label("연습 모드 · 규칙 미적용", 11, Font.PLAIN, WordLinkUI.MUTED), BorderLayout.EAST);
+        footer.add(WordLinkUI.label("글자 수 · 주제 설정은 아직 미적용", 11, Font.PLAIN, WordLinkUI.MUTED), BorderLayout.EAST);
         root.add(footer, BorderLayout.SOUTH);
         changeScreen(root);
         frame.setMinimumSize(new Dimension(460, 650));
@@ -236,6 +246,7 @@ public class WordLinkClient {
         }
         if (rosterTitle != null) rosterTitle.setText(hasFullRoster
             ? "참가자 " + observedNames.size() + "명" : "확인된 참가자");
+        if (readyButton != null) readyButton.setText(readyMap.getOrDefault(nickname, false) ? "준비 취소" : "준비");
         updatePlayerStrip();
     }
 
@@ -248,7 +259,8 @@ public class WordLinkClient {
             JPanel chip = new WordLinkUI.RoundPanel(new BorderLayout(0, 3), active ? new Color(240, 255, 162) : WordLinkUI.PALE, active ? WordLinkUI.LIME.darker() : WordLinkUI.LINE, 16);
             chip.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
             chip.add(WordLinkUI.label(name + (name.equals(nickname) ? " (나)" : ""), 13, Font.BOLD, WordLinkUI.INK), BorderLayout.NORTH);
-            chip.add(WordLinkUI.label(active ? "지금 차례" : "대기 중", 11, Font.PLAIN, active ? WordLinkUI.ACCENT : WordLinkUI.MUTED), BorderLayout.SOUTH);
+            int count = wordCounts.getOrDefault(name, 0); // 서버가 센 이 사람의 단어 수
+            chip.add(WordLinkUI.label((active ? "지금 차례" : "대기 중") + " · " + count + "개", 11, Font.PLAIN, active ? WordLinkUI.ACCENT : WordLinkUI.MUTED), BorderLayout.SOUTH);
             playerStrip.add(chip);
         }
         playerStrip.revalidate();
@@ -263,7 +275,7 @@ public class WordLinkClient {
             return;
         }
         gameScreenShown = true;
-        displaySeconds = 30;
+        displaySeconds = TURN_SECONDS;
         JPanel root = WordLinkUI.page(new BorderLayout(0, 12));
         root.add(WordLinkUI.header("끝말잇기", nickname + " 님"), BorderLayout.NORTH);
         playerStrip = new JPanel(new GridLayout(0, 1, 0, 8));
@@ -274,13 +286,13 @@ public class WordLinkClient {
         // 참가자는 왼쪽, 현재 단어는 가운데, 단어 기록은 아래에 배치한다.
         JPanel board = WordLinkUI.paper(new BorderLayout(0, 12), 16);
         turnLabel = WordLinkUI.label("차례 대기 중", 19, Font.BOLD, WordLinkUI.ACCENT);
-        timeLabel = WordLinkUI.label("남은 시간: 30초", 20, Font.BOLD, WordLinkUI.ACCENT);
-        countLabel = WordLinkUI.label("이어진 횟수: " + Math.max(0, wordHistory.size() - 1) + "회", 17, Font.BOLD, WordLinkUI.INK);
+        timeLabel = WordLinkUI.label("남은 시간: " + TURN_SECONDS + "초", 20, Font.BOLD, WordLinkUI.ACCENT);
+        countLabel = WordLinkUI.label(countText(), 17, Font.BOLD, WordLinkUI.INK);
         JPanel metrics = WordLinkUI.transparent(new BorderLayout(0, 8));
         JPanel numbers = WordLinkUI.transparent(new BorderLayout());
         numbers.add(timeLabel, BorderLayout.WEST);
         numbers.add(countLabel, BorderLayout.EAST);
-        timeBar = new JProgressBar(0, 30);
+        timeBar = new JProgressBar(0, TURN_SECONDS);
         timeBar.setUI(new javax.swing.plaf.basic.BasicProgressBarUI());
         timeBar.setValue(displaySeconds);
         timeBar.setForeground(WordLinkUI.SKY);
@@ -348,13 +360,12 @@ public class WordLinkClient {
         submitButton.addActionListener(e -> submitWord());
         wordField.addActionListener(e -> { if (submitButton.isEnabled()) submitButton.doClick(); });
         JPanel footer = WordLinkUI.transparent(new BorderLayout());
-        footer.add(WordLinkUI.label("연습 모드 · 시간 제한 미적용", 11, Font.PLAIN, WordLinkUI.MUTED), BorderLayout.WEST);
+        footer.add(WordLinkUI.label("제한 시간 " + TURN_SECONDS + "초 · 판정은 서버 기준", 11, Font.PLAIN, WordLinkUI.MUTED), BorderLayout.WEST);
         footer.add(surrenderButton, BorderLayout.EAST);
         root.add(footer, BorderLayout.SOUTH);
         changeScreen(root);
         frame.setMinimumSize(new Dimension(650, 560));
         frame.setSize(760, 660);
-        // 대기실에서 받은 첫 차례는 저장만 하고, 시작 버튼을 누른 뒤 30초를 센다.
         if (gameOverMessage == null && !currentTurnName.isEmpty()) resetVisualTimer();
         updateTurnDisplay();
     }
@@ -418,48 +429,67 @@ public class WordLinkClient {
 
     /** 서버에서 받은 문자열을 UI에 적용한다. 이 메서드는 EDT에서 호출된다. */
     private void handleServerMessage(String msg) {
-        if (closing || gameOverMessage != null) return;
-        if (msg.equals("/PLAYERS") || msg.startsWith("/PLAYERS ")) {
-            // 서버가 보낸 전체 명단으로 교체한다. 퇴장한 이름도 자동으로 사라진다.
+        if (closing) return;
+        if (msg.equals("/PLAYER_LIST") || msg.startsWith("/PLAYER_LIST ")) {
+            // /PLAYER_LIST 호랑이:1,고양이:0  (참가한 순서, 1 = 준비 완료). 퇴장한 이름도 자동으로 사라진다.
             hasFullRoster = true;
             observedNames.clear();
-            String names = msg.substring("/PLAYERS".length()).trim();
-            if (!names.isEmpty()) {
-                for (String name : names.split("\\s+")) observedNames.add(name);
+            readyMap.clear();
+            String list = msg.substring("/PLAYER_LIST".length()).trim();
+            if (!list.isEmpty()) {
+                for (String item : list.split(",")) {
+                    int colon = item.lastIndexOf(':');
+                    String name = colon < 0 ? item : item.substring(0, colon);
+                    observedNames.add(name);
+                    readyMap.put(name, colon >= 0 && item.substring(colon + 1).equals("1"));
+                }
             }
             refreshObservedPlayers();
+        } else if (msg.startsWith("/GAME_START")) {
+            // /GAME_START 호랑이,고양이,토끼 (이번 게임의 차례 순서). 이전 게임 기록을 비우고 게임 화면으로 이동
+            String order = msg.substring("/GAME_START".length()).trim();
+            observedNames.clear();
+            for (String name : order.split(",")) if (!name.isEmpty()) observedNames.add(name);
+            wordHistory.clear();
+            wordCounts.clear();
+            currentWord = "";
+            currentTurnName = "";
+            requiredStart = "";
+            gameOverMessage = null;
+            myTurn = false;
+            waitingForWordResult = false;
+            gameScreenShown = false;
+            showGame();
         } else if (msg.startsWith("/TURN ")) {
-            // 서버 응답 예: /TURN player2 과 (또는 두음법칙의 복수 시작 글자)
+            // /TURN 고양이 력 역  (이을 글자가 두음법칙으로 여러 개일 수 있음, 첫 단어 전에는 글자 없음)
             String[] parts = msg.split(" ", 3);
             if (parts.length < 2) return;
             currentTurnName = parts[1];
-            requiredStart = parts.length > 2 ? parts[2] : "";
+            requiredStart = parts.length > 2 ? parts[2].trim().replace(" ", "/") : "";
             myTurn = nickname.equals(currentTurnName);
             waitingForWordResult = false;
-            if (!hasFullRoster) observedNames.add(currentTurnName);
             refreshObservedPlayers();
-            // 대기실에서는 차례 정보만 저장하고, 게임 화면에서만 타이머를 시작한다.
             if (gameScreenShown) resetVisualTimer();
             updateTurnDisplay();
-            if (!gameScreenShown && lobbyStatusLabel != null) {
-                lobbyStatusLabel.setText("게임을 시작할 수 있습니다.");
-            }
         } else if (msg.startsWith("/WORD_OK ")) {
-            // 서버에서 승인되었을 때만 단어 기록과 횟수 변경.
-            String[] parts = msg.split(" ", 3);
+            // /WORD_OK 호랑이 노력 3  (맨 끝은 서버가 센 그 사람의 단어 수)
+            String[] parts = msg.split(" ");
             if (parts.length < 3) return;
-            if (!hasFullRoster) observedNames.add(parts[1]);
-            refreshObservedPlayers();
+            String who = parts[1];
             currentWord = parts[2];
-            wordHistory.add(parts[1] + " : " + currentWord);
+            if (parts.length > 3) {
+                try { wordCounts.put(who, Integer.parseInt(parts[3])); } catch (NumberFormatException ignored) { }
+            }
+            wordHistory.add(who + " : " + currentWord);
             if (gameScreenShown) {
                 wordLabel.setText(currentWord);
-                historyArea.append(parts[1] + " : " + currentWord + "\n");
+                historyArea.append(who + " : " + currentWord + "\n");
                 historyArea.setCaretPosition(historyArea.getDocument().getLength());
-                countLabel.setText("이어진 횟수: " + Math.max(0, wordHistory.size() - 1) + "회");
-                if (nickname.equals(parts[1])) wordField.setText("");
+                countLabel.setText(countText());
+                if (nickname.equals(who)) wordField.setText("");
                 submitButton.setEnabled(false); // 다음 /TURN을 기다린 뒤 버튼 활성화
             }
+            refreshObservedPlayers();
             waitingForWordResult = false;
             myTurn = false; // 다음 /TURN 수신 전에는 다시 제출하지 않는다.
         } else if (msg.startsWith("/WORD_FAIL")) {
@@ -469,21 +499,26 @@ public class WordLinkClient {
                 gameStatusLabel.setText(explainReason(msg));
             }
         } else if (msg.startsWith("/GAME_OVER")) {
+            // /GAME_OVER 사유 패자 승자,... 닉네임:단어수,...  → 결과를 보여 주고 대기실로 돌아간다.
             gameOverMessage = msg.substring("/GAME_OVER".length()).trim();
             currentTurnName = "";
             myTurn = false;
             displayTimer.stop();
-            if (gameScreenShown) {
-                submitButton.setEnabled(false);
-                turnLabel.setText("게임 종료");
-                updatePlayerStrip();
-                gameStatusLabel.setText(endMessage());
-            } else if (lobbyStatusLabel != null) {
-                lobbyStatusLabel.setText(endMessage());
-            }
+            String result = endMessage();
+            // 서버는 바로 뒤에 /PLAYER_LIST 를 보내므로 대기실 화면을 먼저 만들어 둔다.
+            gameScreenShown = false;
+            playerStrip = null;
+            showLobby();
+            lobbyStatusLabel.setText("게임 종료 · 다시 준비하면 새 게임을 시작합니다.");
+            JOptionPane.showMessageDialog(frame, result, "게임 종료", JOptionPane.INFORMATION_MESSAGE);
         } else if (msg.startsWith("/CHAT ")) {
             if (gameScreenShown) historyArea.append("[채팅] " + msg.substring(6) + "\n");
         }
+    }
+
+    /** 단어 수 표시: 이어진 단어 전체 수와 내 단어 수 (서버가 보낸 값) */
+    private String countText() {
+        return "이어진 단어: " + wordHistory.size() + "개 · 내 단어: " + wordCounts.getOrDefault(nickname, 0) + "개";
     }
 
     /** /TURN 수신 시 화면과 입력 가능 여부를 바꾼다. */
@@ -502,15 +537,15 @@ public class WordLinkClient {
                 : "'" + requiredStart + "'로 시작하는 단어를 입력해 주세요.");
             wordField.requestFocusInWindow();
         } else {
-            gameStatusLabel.setText("상대방의 차례입니다.");
+            gameStatusLabel.setText(currentTurnName.isEmpty() ? "차례 대기 중" : currentTurnName + "님의 차례입니다.");
         }
         submitButton.setEnabled(myTurn && !waitingForWordResult);
         updateTimeLabel();
     }
 
-    // 표시용 타이머: 0초가 되어도 서버 대신 패배를 판정하지 않는다.
+    // 표시용 타이머: /TURN 을 받을 때마다 15초부터 다시 센다. 시간 초과 판정은 서버가 /GAME_OVER TIMEOUT 으로 알려 준다.
     private void resetVisualTimer() {
-        displaySeconds = 30;
+        displaySeconds = TURN_SECONDS;
         updateTimeLabel();
         displayTimer.restart();
     }
@@ -521,7 +556,7 @@ public class WordLinkClient {
         if (displaySeconds == 0) {
             displayTimer.stop();
             if (gameScreenShown && myTurn) {
-                gameStatusLabel.setText("시간이 지났습니다. 계속 입력할 수 있습니다.");
+                gameStatusLabel.setText("시간이 끝났습니다. 서버 판정을 기다리는 중…");
             }
         }
     }
@@ -535,11 +570,22 @@ public class WordLinkClient {
         timeBar.setForeground(displaySeconds <= 10 ? WordLinkUI.WARNING : WordLinkUI.SKY);
     }
 
+    // gameOverMessage = "사유 패자 승자,승자 닉네임:단어수,..."  예) "TIMEOUT 고양이 호랑이,토끼 호랑이:2,고양이:1,토끼:1"
     private String endMessage() {
-        if (gameOverMessage.startsWith("LEFT ")) {
-            return gameOverMessage.substring(5) + "님이 나갔습니다. 게임이 종료되었습니다.";
+        String[] p = gameOverMessage.split(" ");
+        String reason = p.length > 0 ? p[0] : "";
+        String loser = p.length > 1 ? p[1] : "";
+        String winners = p.length > 2 ? p[2].replace(",", ", ") : "";
+        StringBuilder sb = new StringBuilder();
+        if (reason.equals("TIMEOUT")) sb.append(loser).append("님이 제한 시간 안에 단어를 내지 못했습니다.");
+        else if (reason.equals("LEFT")) sb.append(loser).append("님이 게임 중에 나갔습니다.");
+        else sb.append("게임이 종료되었습니다.");
+        if (!winners.isEmpty()) sb.append("\n승자: ").append(winners);
+        if (p.length > 3) {
+            sb.append("\n\n단어 수");
+            for (String item : p[3].split(",")) sb.append("\n  ").append(item.replace(":", " : ")).append("개");
         }
-        return "게임이 종료되었습니다.";
+        return sb.toString();
     }
 
     private void connectionError(boolean wasJoined, String error) {
@@ -571,8 +617,9 @@ public class WordLinkClient {
             case "WRONG_START": return "앞 단어와 이어지지 않습니다.";
             case "NOT_IN_DICT": return "단어 사전에 없는 단어입니다.";
             case "ALREADY_USED": return "이미 사용한 단어입니다.";
-            case "GAME_ENDED": return "이미 종료된 게임입니다.";
-            case "ROOM_FULL": return "참가 인원이 가득 찼습니다.";
+            case "NOT_PLAYING": return "지금은 게임 중이 아닙니다.";
+            case "DICT_ERROR": return "사전 서버에 연결할 수 없습니다. 다시 입력해 주세요.";
+            case "GAME_IN_PROGRESS": return "게임이 진행 중입니다. 끝난 뒤 다시 입장해 주세요.";
             default: return "요청을 처리하지 못했습니다.";
         }
     }
