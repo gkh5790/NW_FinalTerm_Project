@@ -30,3 +30,6 @@ bin/
 
 # macOS
 .DS_Store
+
+# 우리말샘 Open API 인증키 (GitHub에 올리지 않음)
+apikey.txt
