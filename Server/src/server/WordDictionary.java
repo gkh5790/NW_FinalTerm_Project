@@ -11,8 +11,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
-import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -23,7 +23,7 @@ import java.util.regex.Pattern;
  * check() 는 이전에 확인한 결과(캐시) → 우리말샘 API 순서로 확인한다.
  * 인증키(apikey.txt)가 없거나 API 호출이 실패하면 ERROR 를 돌려주고, 서버는 /WORD_FAIL DICT_ERROR 로 거절한다.
  *
- * check() 는 서버의 Word() 에서 synchronized (chainLock) 안에서만 불리므로 한 번에 한 스레드만 들어온다.
+ * check() 는 여러 방의 스레드가 동시에 부를 수 있으므로, 결과를 기억하는 Set 은 동시에 써도 안전한 것을 사용한다.
  */
 public class WordDictionary {
 	/** 사전 확인 결과 */
@@ -33,8 +33,8 @@ public class WordDictionary {
 	static String apiUrl = "https://opendict.korean.go.kr/api/search";
 	private static final Duration TIMEOUT = Duration.ofSeconds(3); // API 응답을 기다리는 최대 시간
 
-	private final Set<String> apiFound = new HashSet<>(); // API 에서 "있음"으로 확인된 단어 (다시 묻지 않음)
-	private final Set<String> apiNotFound = new HashSet<>(); // API 에서 "없음"으로 확인된 단어
+	private final Set<String> apiFound = ConcurrentHashMap.newKeySet(); // API 에서 "있음"으로 확인된 단어 (다시 묻지 않음)
+	private final Set<String> apiNotFound = ConcurrentHashMap.newKeySet(); // API 에서 "없음"으로 확인된 단어
 
 	private String apiKey = null; // null 이면 사전을 쓸 수 없음
 	private HttpClient http = null;
