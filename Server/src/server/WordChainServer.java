@@ -35,7 +35,7 @@ public class WordChainServer extends JFrame {
 	private ServerSocket socket; // 서버소켓
 	private Vector<UserService> UserVec = new Vector<>(); // 연결된 사용자
 	private int nextPlayerId = 1; // 참가자에게 번호 부여
-	private WordDictionary dictionary = new WordDictionary(); // 단어 사전에 등록된 단어만 인정.
+	private WordDictionary dictionary = new WordDictionary(); // 단어 사전
 
 	// ===== 게임방 =====
 	// 방 목록과 각 방의 상태(그리고 UserService 의 room, ready, score 등)는 여러 스레드가 함께 읽고 바꾸므로
@@ -46,7 +46,7 @@ public class WordChainServer extends JFrame {
 	private int nextRoomId = 1;
 
 	private final Timer turnTimer = new Timer(true); // 모든 방의 제한 시간을 재는 스레드 (데몬: 서버 창을 닫으면 같이 끝남)
-	static long millisPerSecond = 1000L; // 테스트에서 시간을 빠르게 하려고 static 변수로 둠
+	static long millisPerSecond = 1000L; // 1초 = 1000밀리초
 
 	public static void main(String[] args) {
 		EventQueue.invokeLater(new Runnable() {
@@ -99,21 +99,21 @@ public class WordChainServer extends JFrame {
 		}
 		AppendText("WordChain Server Running.. (port " + port + ")");
 		btnServerStart.setText("WordChain Server Running..");
-		btnServerStart.setEnabled(false); // 서버를 더이상 실행시키지 못 하게 막음
+		btnServerStart.setEnabled(false); // 서버가 두 번 실행되지 않도록 막음
 		AcceptServer accept_server = new AcceptServer();
 		accept_server.start();
 	}
 
-	// 우리말샘 Open API 인증키 읽기 (프로젝트 폴더의 apikey.txt, GitHub 에는 올리지 않음)
+	// 우리말샘 Open API 인증키 읽기 (프로젝트 폴더의 apikey.txt)
 	private void loadDictionary() {
 		dictionary.setLogger(this::AppendText); // 사전 API 결과를 서버 로그 창에 표시
-		if (dictionary.loadApiKey("apikey.txt") || dictionary.loadApiKey("../apikey.txt")) // 저장소 최상위 폴더
+		if (dictionary.loadApiKey("apikey.txt") || dictionary.loadApiKey("../apikey.txt")) // 상위 폴더까지 확인
 			AppendText("우리말샘 사전 API 사용 준비 완료");
 		else
 			AppendText("!! apikey.txt 가 없습니다. 단어를 확인할 수 없어 모든 /WORD 가 DICT_ERROR 로 거절됩니다.");
 	}
 
-	// 새로운 참가자 accept() 하고 유저 스레드를 새로 생성.
+	// 새로운 접속을 받아 유저 스레드를 생성
 	class AcceptServer extends Thread {
 		public void run() {
 			while (true) { // 사용자 접속을 계속해서 받기 위해 while문 사용
@@ -150,7 +150,7 @@ public class WordChainServer extends JFrame {
 
 	// ===================== 로비 (chainLock 안에서 호출) =====================
 
-	// /ROOM_LIST 번호:난이도:상태:인원:방이름,...  예) "/ROOM_LIST 1:NORMAL:WAIT:2:초보만,2:HARD:PLAY:3:고수방"  (방이 없으면 "/ROOM_LIST")
+	// /ROOM_LIST 번호:난이도:상태:인원:방이름,...  (방이 없으면 명령어만 보냄)
 	private String roomListMessage() {
 		StringBuilder sb = new StringBuilder();
 		for (Room r : rooms.values()) {
@@ -208,7 +208,7 @@ public class WordChainServer extends JFrame {
 			AppendText("[" + id + "번 방] " + str);
 		}
 
-		// /ROOM_INFO 번호 방장 난이도 제한시간 방이름  예) "/ROOM_INFO 1 호랑이 NORMAL 15 초보만 오세요"
+		// /ROOM_INFO 번호 방장 난이도 제한시간 방이름
 		String infoMessage() {
 			return Protocol.ROOM_INFO + " " + id + " " + host.UserName + " " + level + " " + secondsOf(level) + " " + title;
 		}
@@ -285,14 +285,14 @@ public class WordChainServer extends JFrame {
 				if (order.length() > 0) order.append(',');
 				order.append(p.UserName);
 			}
-			write(Protocol.GAME_START + " " + order); // /GAME_START 호랑이,고양이
+			write(Protocol.GAME_START + " " + order); // 차례 순서대로 보냄
 			WriteLobby(roomListMessage());
 			sendTurn(); // 첫 번째 사람 차례 (첫 단어는 아무 단어나)
 		}
 
 		// 게임을 끝내고 방의 대기 상태로 돌아간다. 모두 '준비 안 됨'으로 바뀜
 		//  시간 초과면 그 사람의 점수를 깎은 뒤, 점수가 가장 높은 사람이 승자가 된다.
-		//  /GAME_OVER 사유 끝낸사람 승자,... 닉네임:단어수,...  예) "/GAME_OVER TIMEOUT 고양이 호랑이 호랑이:2,고양이:1"
+		//  /GAME_OVER 사유 끝낸사람 승자,... 닉네임:단어수,...
 		void endGame(String reason, UserService ender) {
 			stopTurnTimer();
 			if (reason.equals(Protocol.TIMEOUT)) ender.score -= Protocol.TIMEOUT_PENALTY;
@@ -332,7 +332,7 @@ public class WordChainServer extends JFrame {
 			return sb.toString();
 		}
 
-		// /SCORE 닉네임:점수,...  예) "/SCORE 호랑이:50,고양이:20"  (/PLAYER_LIST 와 같은 형식)
+		// /SCORE 닉네임:점수,...
 		String scoreMessage() {
 			StringBuilder sb = new StringBuilder();
 			for (UserService p : turnOrder) {
@@ -346,16 +346,16 @@ public class WordChainServer extends JFrame {
 		void acceptWord(UserService user, String word) {
 			lastWord = word;
 			usedWords.add(word);
-			user.wordCount++; // 이 사람이 인정받은 단어 수
+			user.wordCount++; // 인정받은 단어 수
 			user.score += word.length() * Protocol.SCORE_PER_CHAR; // 긴 단어일수록 높은 점수
-			write(Protocol.WORD_OK + " " + user.UserName + " " + word + " " + user.wordCount); // /WORD_OK 호랑이 노력 1
+			write(Protocol.WORD_OK + " " + user.UserName + " " + word + " " + user.wordCount); // 단어 승인
 			write(scoreMessage());
 			turnIndex = (turnIndex + 1) % turnOrder.size(); // 마지막 다음은 처음
 			sendTurn();
 		}
 
 		// 차례를 알리고 그 사람의 제한 시간을 새로 잰다.
-		//  /TURN 닉네임 [시작글자...]  예) "/TURN 호랑이" (첫 단어), "/TURN 고양이 력 역"
+		//  /TURN 닉네임 [시작글자...]  (첫 단어는 시작 글자 없음)
 		void sendTurn() {
 			write(Protocol.TURN + " " + turnOrder.get(turnIndex).UserName
 				+ (lastWord != null ? " " + WordRule.startChars(lastWord) : ""));

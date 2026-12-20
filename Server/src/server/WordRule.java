@@ -29,7 +29,7 @@ public final class WordRule {
 	 *   녀, 뇨, 뉴, 니 → 여, 요, 유, 이   (ㄴ + ㅑㅕㅖㅛㅠㅣ → ㅇ)
 	 *   랴, 려, 례, 료, 류, 리 → 야, 여, 예, 요, 유, 이   (ㄹ + ㅑㅕㅖㅛㅠㅣ → ㅇ)
 	 *   라, 래, 로, 뢰, 루, 르 → 나, 내, 노, 뇌, 누, 느   (ㄹ + 그 밖의 모음 → ㄴ)
-	 * 받침은 그대로 둔다. 예) 력 → 역, 량 → 양, 락 → 낙
+	 * 받침은 그대로 둔다. (력 → 역, 락 → 낙)
 	 */
 	public static char dueum(char ch) {
 		if (ch < BASE || ch > LAST) return ch;
@@ -58,7 +58,7 @@ public final class WordRule {
 		return first == last || first == dueum(last);
 	}
 
-	/** 다음 사람이 시작할 수 있는 글자 안내용. 예) "력 역", "과" */
+	/** 다음 사람이 시작할 수 있는 글자 (두음법칙 포함) */
 	public static String startChars(String prev) {
 		char last = lastChar(prev);
 		char d = dueum(last);

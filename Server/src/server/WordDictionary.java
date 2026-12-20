@@ -29,7 +29,7 @@ public class WordDictionary {
 	/** 사전 확인 결과 */
 	public enum Result { FOUND, NOT_FOUND, ERROR }
 
-	// 우리말샘 사전 검색 API 주소 (테스트에서 가짜 서버 주소로 바꿀 수 있게 static 변수로 둠)
+	// 우리말샘 사전 검색 API 주소
 	static String apiUrl = "https://opendict.korean.go.kr/api/search";
 	private static final Duration TIMEOUT = Duration.ofSeconds(3); // API 응답을 기다리는 최대 시간
 
@@ -46,7 +46,7 @@ public class WordDictionary {
 
 	/**
 	 * 우리말샘 인증키 파일 읽기 (첫 번째 줄에 키만 적음).
-	 * 인증키는 GitHub 에 올라가지 않도록 .gitignore 에 apikey.txt 를 등록해 둔다.
+	 * 파일이 없거나 비어 있으면 사전을 사용할 수 없다.
 	 * @return 키를 읽었는지
 	 */
 	public boolean loadApiKey(String path) {
@@ -101,12 +101,12 @@ public class WordDictionary {
 			HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
 			String body = res.body();
 
-			// 오류 응답 예) {"error":{"error_code":20,"message":"Unregistered key"}}
+			// API 가 오류를 보낸 경우
 			if (res.statusCode() != 200 || body.contains("\"error\"")) {
 				log.accept("[사전 API] 오류 (" + word + "): HTTP " + res.statusCode() + " " + shorten(body));
 				return Result.ERROR;
 			}
-			// 정상 응답 예) {"channel":{"item":[{"word":"바나나", ...}], "total":1, ...}}
+			// 검색 결과 개수 확인
 			Matcher m = Pattern.compile("\"total\"\\s*:\\s*\"?(\\d+)").matcher(body);
 			if (!m.find()) {
 				log.accept("[사전 API] 응답 형식을 알 수 없음 (" + word + "): " + shorten(body));

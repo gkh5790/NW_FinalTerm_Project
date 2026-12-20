@@ -3,7 +3,7 @@ package server;
 public final class Protocol {
 	private Protocol() {}
 
-	public static final int PORT = 30000; //
+	public static final int PORT = 30000; // 서버 포트 번호
 	public static final int MIN_PLAYERS = 2; // 게임 시작에 필요한 최소 인원
 
 	// 난이도와 한 차례 제한 시간(초). /TURN 을 받은 순간부터 잼
